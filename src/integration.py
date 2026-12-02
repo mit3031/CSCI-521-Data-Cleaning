@@ -1,4 +1,5 @@
 import pandas as pd
+import numpy as np
 import os
 import standardizer as std
 import missing_data as missing
@@ -51,11 +52,47 @@ Updates foreign keys in the child table using the mapping dictionary
 
 
 def remap_children(child_df, fk_col, mapping):
-
     child_df_clean = child_df.copy()
+    if not mapping:
+        return child_df_clean
     # Replaces old dropped id's with the surviving id
     child_df_clean[fk_col] = child_df_clean[fk_col].replace(mapping)
     return child_df_clean
+
+
+"""
+Adds a -1 placeholder order if there are orphan order items
+"""
+
+
+def add_unknown_order(orders_df, order_items_df):
+    valid_orders = orders_df['order_id'].unique()
+
+    order_items_df_clean = order_items_df.copy()
+    orphan_mask = ~order_items_df_clean['order_id'].isin(valid_orders)
+    order_items_df_clean.loc[orphan_mask, 'order_id'] = -1
+
+    # Only add the placeholder order if orphan order items actually exist
+    if orphan_mask.any() and -1 not in valid_orders:
+        unknown_order = {
+            'order_id': -1,
+            'customer_id': -1,
+            'order_date': '1900-01-01',
+            'ship_date': '1900-01-01',
+            'sales_amount': np.nan,
+            'tax_amount': np.nan,
+            'discount': np.nan
+        }
+        unknown_df = pd.DataFrame([unknown_order])
+        if orders_df.empty:
+            orders_df_clean = unknown_df.copy()
+        else:
+            orders_df_clean = pd.concat(
+                [orders_df, unknown_df], ignore_index=True)
+    else:
+        orders_df_clean = orders_df.copy()
+
+    return orders_df_clean, order_items_df_clean
 
 
 """
@@ -64,31 +101,34 @@ Adds a -1 placeholder customer and updates orphan orders
 
 
 def add_unknown_customer(customers_df, orders_df):
-
     valid_customers = customers_df['customer_id'].unique()
 
     orders_df_clean = orders_df.copy()
-    # Finds orders where the customer_id is not in the valid list
-    for index, row in orders_df_clean.iterrows():
-        if row['customer_id'] not in valid_customers:
-            orders_df_clean.at[index, 'customer_id'] = -1
+    orphan_mask = ~orders_df_clean['customer_id'].isin(valid_customers)
+    orders_df_clean.loc[orphan_mask, 'customer_id'] = -1
 
-    # Create the placeholder row. The state is set to NY so that it survives the dictionary mapping
-    unknown_cust = {
-        'customer_id': -1,
-        'first_name': 'Unknown',
-        'last_name': 'Unknown',
-        'email': 'unknown@missing.local',
-        'phone': '0000000000',
-        'city': 'Unknown',
-        'state': 'NY',
-        'zip_code': 0,
-        'signup_date': '1900-01-01'
-    }
-
-    unknown_df = pd.DataFrame([unknown_cust])
-    customers_df_clean = pd.concat(
-        [customers_df, unknown_df], ignore_index=True)
+    # Only add the placeholder customer if orphan orders exist and -1 isn't already there
+    if orphan_mask.any() and -1 not in valid_customers:
+        # The state is set to NY so that it survives the dictionary mapping
+        unknown_cust = {
+            'customer_id': -1,
+            'first_name': 'Unknown',
+            'last_name': 'Unknown',
+            'email': 'unknown@missing.local',
+            'phone': '0000000000',
+            'city': 'Unknown',
+            'state': 'NY',
+            'zip_code': 0,
+            'signup_date': '1900-01-01'
+        }
+        unknown_df = pd.DataFrame([unknown_cust])
+        if customers_df.empty:
+            customers_df_clean = unknown_df.copy()
+        else:
+            customers_df_clean = pd.concat(
+                [customers_df, unknown_df], ignore_index=True)
+    else:
+        customers_df_clean = customers_df.copy()
 
     return customers_df_clean, orders_df_clean
 
@@ -105,18 +145,61 @@ def add_unknown_product(products_df, order_items_df):
     orphan_mask = ~order_items_df_clean['product_id'].isin(valid_products)
     order_items_df_clean.loc[orphan_mask, 'product_id'] = -1
 
-    unknown_prod = {
-        'product_id': -1,
-        'category': 'Unknown',
-        'subcategory': 'Unknown',
-        'brand': 'Unknown',
-        'unit_price': 0.0
-    }
-
-    unknown_df = pd.DataFrame([unknown_prod])
-    products_df_clean = pd.concat([products_df, unknown_df], ignore_index=True)
+    if orphan_mask.any() and -1 not in valid_products:
+        unknown_prod = {
+            'product_id': -1,
+            'category': 'Unknown',
+            'subcategory': 'Unknown',
+            'brand': 'Unknown',
+            'unit_price': 0.0
+        }
+        unknown_df = pd.DataFrame([unknown_prod])
+        if products_df.empty:
+            products_df_clean = unknown_df.copy()
+        else:
+            products_df_clean = pd.concat(
+                [products_df, unknown_df], ignore_index=True)
+    else:
+        products_df_clean = products_df.copy()
 
     return products_df_clean, order_items_df_clean
+
+
+"""
+Combines all four cleaned tables into one master dataset
+"""
+
+
+def build_master_dataset(customers_df, orders_df, products_df, order_items_df):
+    # Renames the three is_outlier columns so they don't collide during merges
+    orders_renamed = orders_df.rename(
+        columns={'is_outlier': 'order_sales_is_outlier'})
+    products_renamed = products_df.rename(
+        columns={'is_outlier': 'product_price_is_outlier'})
+    items_renamed = order_items_df.rename(
+        columns={'is_outlier': 'item_qty_is_outlier'})
+
+    # Left join starting from order_items 
+    master_df = items_renamed.merge(orders_renamed, on='order_id', how='left')
+    master_df = master_df.merge(customers_df, on='customer_id', how='left')
+    master_df = master_df.merge(products_renamed, on='product_id', how='left')
+
+    # Clean and grouped column order
+    master_cols = [
+        'order_item_id', 'order_id', 'product_id', 'customer_id',
+        'order_date', 'ship_date', 'signup_date',
+        'first_name', 'last_name', 'email', 'phone', 'city', 'state', 'zip_code',
+        'category', 'subcategory', 'brand', 'unit_price',
+        'quantity', 'sales_amount', 'tax_amount', 'discount',
+        'email_is_placeholder', 'ship_before_order_flag',
+        'non_positive_price_flag', 'non_positive_qty_flag',
+        'negative_sales_flag', 'negative_tax_flag', 'discount_exceeds_sale_flag',
+        'order_sales_is_outlier', 'product_price_is_outlier', 'item_qty_is_outlier',
+        'sales_amount_normalized', 'tax_amount_normalized', 'discount_normalized',
+        'unit_price_normalized', 'quantity_normalized'
+    ]
+
+    return master_df[master_cols]
 
 
 """Main runner script to assemble everything"""
@@ -126,10 +209,10 @@ def run_cleaning_pipeline(raw_dir, output_dir):
     print("Starting pipeline...")
 
     # Loads raw data
-    customers = pd.read_csv(f"{raw_dir}/customers_large.csv")
-    products = pd.read_csv(f"{raw_dir}/products_large.csv")
-    orders = pd.read_csv(f"{raw_dir}/orders_large.csv")
-    order_items = pd.read_csv(f"{raw_dir}/order_items_large.csv")
+    customers = pd.read_csv(os.path.join(raw_dir, "customers_large.csv"))
+    products = pd.read_csv(os.path.join(raw_dir, "products_large.csv"))
+    orders = pd.read_csv(os.path.join(raw_dir, "orders_large.csv"))
+    order_items = pd.read_csv(os.path.join(raw_dir, "order_items_large.csv"))
 
     # Role D: preserve the Phase 1 IQR reference before deduplication changes it.
     outlier_references = {
@@ -140,7 +223,7 @@ def run_cleaning_pipeline(raw_dir, output_dir):
 
     # Role A here
 
-    # Maps the duplicates before dropping them
+    # Maps customer and product duplicates before dropping them
     cust_mapping = find_duplicate_mapping(customers, 'customer_id')
     prod_mapping = find_duplicate_mapping(products, 'product_id')
 
@@ -148,15 +231,22 @@ def run_cleaning_pipeline(raw_dir, output_dir):
     orders = remap_children(orders, 'customer_id', cust_mapping)
     order_items = remap_children(order_items, 'product_id', prod_mapping)
 
+    # Maps order duplicates after customer remapping, then updates order_items
+    ord_mapping = find_duplicate_mapping(orders, 'order_id')
+    order_items = remap_children(order_items, 'order_id', ord_mapping)
+
     # Actually drop the duplicates now that children are safe
     print("Customers deduplication:")
     customers = apply_dedup(customers, 'customer_id')
     print("Products deduplication:")
     products = apply_dedup(products, 'product_id')
+    print("Orders deduplication:")
+    orders = apply_dedup(orders, 'order_id')
     print("Order Items deduplication:")
     order_items = apply_dedup(order_items, 'order_item_id')
 
-    # Handles the original phase 1 orphans by routing them to ID -1
+    # Handles orphans by routing them to ID -1 
+    orders, order_items = add_unknown_order(orders, order_items)
     customers, orders = add_unknown_customer(customers, orders)
     products, order_items = add_unknown_product(products, order_items)
 
@@ -172,7 +262,7 @@ def run_cleaning_pipeline(raw_dir, output_dir):
     customers = std.standardize_text(customers)
     products = std.standardize_categories(products)
 
-    # Role D: preserve signed amounts and rows; add only flags/derived metrics.
+    # Role D: preserve signed amounts and row add only flags/derived metrics
     order_items, products = nrm.flag_invalid_quantities_and_prices(
         order_items, products)
     orders = nrm.flag_financial_anomalies(orders)
@@ -187,29 +277,37 @@ def run_cleaning_pipeline(raw_dir, output_dir):
     products = nrm.normalize_metrics(products, ["unit_price"])
     order_items = nrm.normalize_metrics(order_items, ["quantity"])
 
-    # Make all the new and improved table files and puts it into the data folder
+    # Builds the master dataset
+    master = build_master_dataset(customers, orders, products, order_items)
+
+    # Make the new table files
     os.makedirs(output_dir, exist_ok=True)
 
-    customers.to_csv(f"{output_dir}/customers_master.csv", index=False)
-    products.to_csv(f"{output_dir}/products_master.csv", index=False)
-    orders.to_csv(f"{output_dir}/orders_master.csv", index=False)
-    order_items.to_csv(f"{output_dir}/order_items_master.csv", index=False)
+    customers.to_csv(os.path.join(output_dir, "customers_master.csv"), index=False)
+    products.to_csv(os.path.join(output_dir, "products_master.csv"), index=False)
+    orders.to_csv(os.path.join(output_dir, "orders_master.csv"), index=False)
+    order_items.to_csv(os.path.join(output_dir, "order_items_master.csv"), index=False)
+    master.to_csv(os.path.join(output_dir, "master.csv"), index=False)
 
     print("Pipeline complete. Clean master files saved.")
 
-    return customers, orders, products, order_items
+    return customers, orders, products, order_items, master
 
 
 if __name__ == "__main__":
-    cust, ords, prods, items = run_cleaning_pipeline('data', 'output')
-    # print(f"Final customer count for report validation: {len(cust)}")
+    cust, ords, prods, items, master = run_cleaning_pipeline('data', 'output')
 
     orders_to_unknown = len(ords[ords['customer_id'] == -1])
     items_to_unknown = len(items[items['product_id'] == -1])
-    print(f"Orders mapped to Unknown (-1): {orders_to_unknown}")
-    print(f"Items mapped to Unknown (-1): {items_to_unknown}")
+    items_to_unknown_order = len(items[items['order_id'] == -1])
+    print(f"Orders mapped to Unknown Customer (-1): {orders_to_unknown}")
+    print(f"Items mapped to Unknown Product (-1): {items_to_unknown}")
+    print(f"Items mapped to Unknown Order (-1): {items_to_unknown_order}")
 
     cust_orphans = len(ords[~ords['customer_id'].isin(cust['customer_id'])])
     prod_orphans = len(items[~items['product_id'].isin(prods['product_id'])])
+    ord_orphans = len(items[~items['order_id'].isin(ords['order_id'])])
     print(f"Remaining Customer Orphans: {cust_orphans} (Should be 0)")
     print(f"Remaining Product Orphans: {prod_orphans} (Should be 0)")
+    print(f"Remaining Order Orphans: {ord_orphans} (Should be 0)")
+    print(f"Master dataset shape: {master.shape}")

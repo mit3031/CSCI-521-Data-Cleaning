@@ -2,6 +2,16 @@ import pandas as pd
 
 
 """
+Parses dates safely
+"""
+def parse_dates(series):
+    try:
+        return pd.to_datetime(series, format="mixed", errors="coerce")
+    except (TypeError, ValueError):
+        return pd.to_datetime(series, errors="coerce")
+
+
+"""
 Fills missing emails and marks the placeholder values
 """
 def handle_missing_emails(customers_df):
@@ -18,10 +28,16 @@ def handle_missing_emails(customers_df):
 Fills missing order dates with the mode and flags inverted dates
 """
 def handle_date_logic(orders_df):
-    order_dates = pd.to_datetime(orders_df["order_date"], format="mixed", errors="coerce")
-    ship_dates = pd.to_datetime(orders_df["ship_date"], format="mixed", errors="coerce")
+    order_dates = parse_dates(orders_df["order_date"])
+    ship_dates = parse_dates(orders_df["ship_date"])
     missing_dates = orders_df["order_date"].isna()
-    mode_dates = order_dates.mode()
+
+    # Ignore the -1 placeholder order if one was added for orphan items
+    if "order_id" in orders_df.columns:
+        valid_order_dates = order_dates[orders_df["order_id"] != -1]
+    else:
+        valid_order_dates = order_dates
+    mode_dates = valid_order_dates.mode()
 
     # If there is a tie, mode() gives us the earliest date first
     if not mode_dates.empty:
@@ -43,6 +59,6 @@ Converts the date columns to YYYY-MM-DD
 """
 def standardize_all_dates(df, date_cols):
     for col in date_cols:
-        parsed_dates = pd.to_datetime(df[col], format="mixed", errors="coerce")
+        parsed_dates = parse_dates(df[col])
         df[col] = parsed_dates.dt.strftime("%Y-%m-%d")
     return df
