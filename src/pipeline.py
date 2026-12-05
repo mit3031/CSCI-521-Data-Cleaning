@@ -170,7 +170,7 @@ def validate_outputs(customers, orders, products, order_items, master):
                 f"master.{col} has values outside [0, 1]"
             )
 
-    # Checks dates follow YYYY-MM-DD format
+    # Checks dates follow format
     iso_pattern = r"^\d{4}-\d{2}-\d{2}$"
     for col in ["order_date", "ship_date", "signup_date"]:
         non_null_dates = master[col].dropna().astype(str)
@@ -275,7 +275,7 @@ def run_pipeline(input_dir, output_dir):
     orders = missing.handle_date_logic(orders)
     orders = missing.standardize_all_dates(orders, ["order_date", "ship_date"])
 
-    # Numeric anomaly flags, IQR outlier flags, and min max normalization
+    # Numeric anomaly flags, iqr outlier flags, and min max normalization
     order_items, products = nrm.flag_invalid_quantities_and_prices(
         order_items, products
     )
